@@ -1,8 +1,8 @@
 # ⚽ ScoreCast — Exact-Score Football Predictions on GenLayer
 
 **Live app:** https://blackboot1.github.io/scorecast/
-**Contract (GenLayer Studio / studionet, chain 61999):** `0x3BCaaBB17362fFBAf45CAfd20a0C3de6156EEFc7`
-**Deploy tx:** `0x14916d5060ab34b8b2ac7aaf0a903ca3e6f7487b8371d6f932cbd3b42357da7b` (ACCEPTED)
+**Contract (GenLayer Studio / studionet, chain 61999):** `0xc041E0D80e4754dd9e43778e50A4E36A14A5C854`
+**Deploy tx:** `0x57f9e70987a63921961ee35049f623278d9f375f9aab59983e7ac6a7fe12f874` (ACCEPTED)
 
 ## What it does
 
@@ -35,6 +35,12 @@ prediction, tier, and point is public on-chain state.
   match date, with a per-season leaderboard next to the all-time one.
 - Player stats track total points, exact scores, scoring/resolved counts, and
   current/best streaks.
+- **Fixture binding, predictions close at kickoff:** `predict()` reads the
+  BBC Sport scores/fixtures page for the match date; validators must agree
+  the fixture is listed, still scheduled, and its kickoff time (UTC). The
+  prediction is rejected unless chain time is before kickoff, and it records
+  the verified kickoff plus submission chain time — a finished or in-play
+  match can never be "predicted" against a known result.
 
 ## How to use
 
@@ -47,15 +53,19 @@ prediction, tier, and point is public on-chain state.
    the score, and tiered points are awarded.
 4. Watch the all-time leaderboard update.
 
-A real on-chain proof already exists: prediction `2024-06-20:spain vs italy`
-(1–0) was resolved against the live BBC page and scored **10 points (exact)**.
+On-chain proof on the current contract: predicting the already finished
+Spain–Italy match (2024-06-20) is rejected with "predictions close at
+kickoff: fixture is not scheduled", while a prediction for the upcoming
+Chelsea–Aston Villa fixture (2026-12-21, kickoff 20:00 UTC) was accepted,
+tx `0x0d9330ea11953cc72fdfa40ea9f2da4c88c97b3062a2fed88825cd41be1a7789`.
 
 ## Project layout
 
 - `contracts/scorecast.py` — the Intelligent Contract (fresh implementation:
   tiered scoring, streaks, seasons, leaderboards).
 - `tests/direct/test_scorecast.py` — direct-mode tests with web/LLM mocks
-  (10 tests: tiers, streak bonus, seasons, validation, double-resolve).
+  (14 tests: tiers, streak bonus, seasons, validation, double-resolve,
+  fixture binding / kickoff-close regressions).
 - `frontend/` — Next.js app (static export) talking to the contract via
   `genlayer-js`; reads the leaderboard without a wallet, writes via MetaMask.
 

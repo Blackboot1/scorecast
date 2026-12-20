@@ -6,7 +6,7 @@ import { studionet } from "genlayer-js/chains";
 
 const CONTRACT =
   process.env.NEXT_PUBLIC_CONTRACT_ADDRESS ||
-  "0x3BCaaBB17362fFBAf45CAfd20a0C3de6156EEFc7";
+  "0xc041E0D80e4754dd9e43778e50A4E36A14A5C854";
 
 type LeaderboardRow = {
   player: string;
