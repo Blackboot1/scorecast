@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from genlayer import *
 
 
@@ -20,6 +21,8 @@ class Prediction:
     actual_away_goals: u256
     tier: str
     points_earned: u256
+    kickoff_utc: str  # verified fixture kickoff, ISO 8601 UTC
+    submitted_at: u256  # chain time (unix seconds) when predicted
 
 
 @allow_storage
@@ -49,6 +52,12 @@ class ScoreCast(gl.Contract):
     A scoring streak of 3 or more consecutive resolved predictions earns a
     +2 bonus on each further scoring prediction. Points accumulate into
     monthly seasons (derived from the match date) and an all-time leaderboard.
+
+    Every prediction is bound to a verified fixture: predict() reads the BBC
+    Sport scores/fixtures page for the match date, validators agree on the
+    fixture's kickoff time and status, and the prediction is rejected unless
+    the fixture is listed, still scheduled, and chain time is before kickoff.
+    A finished or in-play match can therefore never be "predicted".
     """
 
     predictions: TreeMap[Address, TreeMap[str, Prediction]]
@@ -62,6 +71,68 @@ class ScoreCast(gl.Contract):
 
     def _season_of(self, game_date: str) -> str:
         return game_date[:7]
+
+    def _now_ts(self) -> int:
+        """Chain time: transaction datetime, identical on every validator."""
+        raw = str(gl.message_raw.get("datetime", "")).strip()
+        if not raw:
+            raise gl.vm.UserError("chain time unavailable")
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return int(parsed.timestamp())
+
+    def _parse_iso_ts(self, text: str) -> int:
+        parsed = datetime.fromisoformat(str(text).strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return int(parsed.timestamp())
+
+    def _verify_fixture(self, game_date: str, home_team: str, away_team: str) -> dict:
+        """Bind a prediction to a real fixture on the BBC page for that date.
+
+        Validators must agree (strict_eq) on whether the fixture is listed,
+        its kickoff time in UTC, and its status. Anything but a listed,
+        still-scheduled fixture with a future kickoff is rejected.
+        """
+        url = "https://www.bbc.com/sport/football/scores-fixtures/" + game_date
+
+        def extract() -> str:
+            page = gl.nondet.web.render(url, mode="text")
+            prompt = f"""You are verifying a football fixture from a BBC Sport scores/fixtures page.
+
+Match: {home_team} (home) vs {away_team} (away), on {game_date}.
+Page content:
+{page}
+
+Reply with ONLY a JSON object, no other words:
+{{"listed": true or false, "kickoff_utc": "YYYY-MM-DDTHH:MM:SSZ" or "",
+  "status": "scheduled" or "live" or "finished" or "unknown"}}
+listed=true only if this exact fixture appears on the page. kickoff_utc is
+the scheduled kickoff converted to UTC. status is "finished" if a final
+result is shown, "live" if in play, "scheduled" if not yet started."""
+            result = gl.nondet.exec_prompt(prompt, response_format="json")
+            return json.dumps(result, sort_keys=True)
+
+        fixture = json.loads(gl.eq_principle.strict_eq(extract))
+        if not fixture.get("listed"):
+            raise gl.vm.UserError("fixture not found on the BBC page for that date")
+        if fixture.get("status") != "scheduled":
+            raise gl.vm.UserError(
+                "predictions close at kickoff: fixture is not scheduled"
+            )
+        kickoff = str(fixture.get("kickoff_utc", "")).strip()
+        if not kickoff:
+            raise gl.vm.UserError("fixture kickoff time could not be verified")
+        try:
+            kickoff_ts = self._parse_iso_ts(kickoff)
+        except Exception:
+            raise gl.vm.UserError("fixture kickoff time could not be verified")
+        if self._now_ts() >= kickoff_ts:
+            raise gl.vm.UserError(
+                "predictions close at kickoff: kickoff time has passed"
+            )
+        return {"kickoff_utc": kickoff, "kickoff_ts": kickoff_ts}
 
     def _outcome(self, home_goals: int, away_goals: int) -> int:
         if home_goals > away_goals:
@@ -123,6 +194,8 @@ Use finished=false and goals of -1 if the match has not finished or is not liste
         if home_goals < 0 or home_goals > 20 or away_goals < 0 or away_goals > 20:
             raise gl.vm.UserError("predicted goals must be between 0 and 20")
 
+        fixture = self._verify_fixture(game_date, home, away)
+
         sender = gl.message.sender_address
         prediction_id = f"{game_date}:{home.lower()} vs {away.lower()}"
         mine = self.predictions.get_or_insert_default(sender)
@@ -142,6 +215,8 @@ Use finished=false and goals of -1 if the match has not finished or is not liste
             actual_away_goals=u256(0),
             tier="pending",
             points_earned=u256(0),
+            kickoff_utc=fixture["kickoff_utc"],
+            submitted_at=u256(self._now_ts()),
         )
         return prediction_id
 

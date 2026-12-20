@@ -18,9 +18,23 @@ def _mock_result(vm, home_goals, away_goals, finished=True):
     )
 
 
+def _mock_fixture(vm, kickoff_utc="2099-06-20T19:00:00Z", status="scheduled", listed=True):
+    vm.mock_web(
+        r".*bbc\.com/sport/football/scores-fixtures.*",
+        {"status": 200, "body": f"Fixture kickoff {kickoff_utc} status {status}"},
+    )
+    vm.mock_llm(
+        r".*verifying a football fixture.*",
+        json.dumps(
+            {"listed": listed, "kickoff_utc": kickoff_utc, "status": status}
+        ),
+    )
+
+
 def _deploy(vm, deploy, sender):
     contract = deploy("contracts/scorecast.py")
     vm.sender = sender
+    _mock_fixture(vm)
     return contract
 
 
@@ -78,6 +92,7 @@ def test_streak_bonus_from_third_scoring(direct_vm, direct_deploy, direct_alice)
         _mock_result(direct_vm, 1, 0)
         contract.resolve(pid)
         direct_vm.clear_mocks()
+        _mock_fixture(direct_vm)
     stats = contract.get_player_stats(to_hex(direct_alice))
     # 10 + 10 + (10 + 2 streak bonus)
     assert stats["total_points"] == 32
@@ -136,3 +151,41 @@ def test_double_resolve_rejected(direct_vm, direct_deploy, direct_alice):
     contract.resolve(pid)
     with direct_vm.expect_revert("already resolved"):
         contract.resolve(pid)
+
+
+def test_finished_match_cannot_be_predicted(direct_vm, direct_deploy, direct_alice):
+    # Regression (steward rejection): predicting an already finished match
+    # and resolving against the known result must be impossible.
+    contract = _deploy(direct_vm, direct_deploy, direct_alice)
+    direct_vm.clear_mocks()
+    _mock_fixture(
+        direct_vm, kickoff_utc="2024-06-20T19:00:00Z", status="finished"
+    )
+    with direct_vm.expect_revert("predictions close at kickoff"):
+        contract.predict("2024-06-20", "Spain", "Italy", 1, 0)
+    assert contract.get_my_predictions(to_hex(direct_alice)) == {}
+
+
+def test_prediction_at_or_after_kickoff_rejected(direct_vm, direct_deploy, direct_alice):
+    contract = _deploy(direct_vm, direct_deploy, direct_alice)
+    direct_vm.clear_mocks()
+    # Fixture still shows scheduled, but chain time is past its kickoff.
+    _mock_fixture(direct_vm, kickoff_utc="2020-01-01T00:00:00Z", status="scheduled")
+    with direct_vm.expect_revert("kickoff time has passed"):
+        contract.predict("2020-01-01", "Spain", "Italy", 1, 0)
+
+
+def test_unlisted_fixture_rejected(direct_vm, direct_deploy, direct_alice):
+    contract = _deploy(direct_vm, direct_deploy, direct_alice)
+    direct_vm.clear_mocks()
+    _mock_fixture(direct_vm, listed=False)
+    with direct_vm.expect_revert("fixture not found"):
+        contract.predict("2099-06-20", "Spain", "Italy", 1, 0)
+
+
+def test_prediction_records_verified_kickoff(direct_vm, direct_deploy, direct_alice):
+    contract = _deploy(direct_vm, direct_deploy, direct_alice)
+    pid = contract.predict("2099-06-20", "Spain", "Italy", 1, 0)
+    pred = contract.get_my_predictions(to_hex(direct_alice))[pid]
+    assert pred.kickoff_utc == "2099-06-20T19:00:00Z"
+    assert int(pred.submitted_at) > 0
